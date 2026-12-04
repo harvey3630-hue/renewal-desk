@@ -179,6 +179,8 @@ skill.md                instructions for external agents
 - The app does not roll a contract over to its next term. An auto-renewing contract whose term end date has passed stays
   `missed`, and `get-contract` says that the dates are for the previous term.
 - Work items the app cannot read (deleted or no permission) are skipped and listed as skipped; they are never removed from the index.
+- Uninstalling the app clears its Forge storage (the contract index). The contract work items stay in Jira, but after a reinstall the
+  timeline starts empty because the app does not rebuild the index from existing work items.
 - Not legal advice. Notice drafts must be reviewed before sending.
 
 ## License
