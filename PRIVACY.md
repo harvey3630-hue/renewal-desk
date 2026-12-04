@@ -45,4 +45,4 @@ If this policy changes, the new text is published in this file with a new "Last 
 
 ## Contact
 
-Questions or requests about this policy: <SUPPORT-URL>
+Questions or requests about this policy: https://github.com/harvey3630-hue/renewal-desk/issues
