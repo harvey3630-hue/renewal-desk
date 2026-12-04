@@ -1,0 +1,13 @@
+node_modules/
+.forge/
+*.tmp.yml
+.env
+.env.*
+*.log
+forge-home/
+pw-profile/
+mfa_code.txt
+*secret*
+*accounts*
+*.bak*
+DEPLOY_CHECKLIST.md

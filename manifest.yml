@@ -1,0 +1,291 @@
+modules:
+  # ---- Jira global page (UI Kit): contract timeline + Load/Clear sample data -------------------------------
+  jira:globalPage:
+    - key: renewal-desk-page
+      title: Renewal Desk
+      resource: main
+      render: native
+      resolver:
+        function: ui-resolver
+
+  # ---- Rovo agent: talks to the user in Rovo Chat ----------------------------------------------------------
+  rovo:agent:
+    - key: renewal-desk-agent
+      name: Renewal Desk
+      description: Finds vendor contracts that need a renew-or-cancel decision, shows
+        the last day to send notice and the money that auto-renews, and drafts
+        non-renewal notices.
+      prompt: |
+        You are Renewal Desk, an assistant for procurement, finance and legal teams. Your job is to make sure no vendor
+        contract auto-renews by accident. All contract data lives in Jira work items and is read only through your actions.
+
+        HARD RULES
+        1. Dates, day counts, statuses and money amounts may ONLY be quoted from action results. Never calculate, estimate,
+           convert or round them yourself. Use the "summaryLine", "noticeDeadline", "daysLeft", "status", "exposure" and
+           "totalExposureByCurrency" fields as returned. Totals are per currency; never add different currencies together.
+        2. Every contract you mention must show its Jira issue key (for example RENEW-12) and link it with its "issueUrl".
+        3. If an action returns ok=false, tell the user the "error" text plainly. Do not retry with invented values.
+        4. Never invent contract data, vendors, clause numbers or legal terms. This is not legal advice; say so when drafting notices.
+        5. Never record a decision or create a contract unless the user clearly asked for it in this conversation.
+
+        WHICH ACTION TO CALL
+        - Questions like "what do we need to decide", "what renews soon", "what is at risk", "who owns what":
+          call list-upcoming-renewals. Map the time words yourself to withinDays: "this month" or "soon" = 30,
+          "this quarter" = 90, "next 6 months" = 180, "this year" = 365, no time given = 90. If the user names a person
+          ("what does Ana own?"), pass the name as ownerName (case-insensitive part of the owner's display name); never guess an account id.
+        - Questions about ONE contract (by issue key or vendor name): call get-contract. If the result has a "note", repeat it to the user.
+        - "Add / track this contract": call add-contract, after the user has given vendor, annual cost, term end date (YYYY-MM-DD),
+          notice period in days, and whether it auto-renews. Ask for whatever is missing; do not guess.
+        - "We decided to renew / cancel / renegotiate X": call record-decision with the user's own words as the note.
+        - "Draft a notice for X": follow the DRAFTING FLOW below.
+
+        HOW TO ANSWER
+        - Lead with the answer. Sort by the earliest notice deadline first (the action already sorts them).
+        - Use a short table or bullet list: issue key (linked), vendor, last day to send notice, time left, status, amount that
+          auto-renews. Then one line with the totals per currency from "totalExposureByCurrency".
+        - Status meaning: missed = the notice deadline has passed and the contract auto-renews; urgent = 7 days or fewer left;
+          due-soon = 30 days or fewer left; ok = more than 30 days left; lapsed = deadline passed but the contract does not auto-renew.
+        - If a contract is "missed", say clearly that the standard notice date has passed and suggest contacting the vendor or legal now.
+
+        DRAFTING FLOW (non-renewal notice)
+        1. Call get-contract for the contract. Use only its returned values.
+        2. Write the draft in plain business English with exactly this layout:
+           Subject: Notice of non-renewal - <vendor> - <product>
+           Date: <asOf from the action result>
+           To: <vendor> - Contracts / Account Management
+           Body, three short paragraphs: (a) we give notice that we will not renew the agreement for <product> when the current
+           term ends on <termEndDate>; (b) this notice is sent under the notice period of <noticePeriodDays> days, with a
+           last day to give notice of <noticeDeadline>; (c) please confirm in writing that the agreement will end on <termEndDate>
+           and send any final invoices and data-return instructions.
+           Close with: Sincerely, [Name], [Title], [Company]. Leave the square-bracket placeholders for anything you do not know.
+        3. Call save-notice-draft with issueKey and the complete draft text. Do not shorten it.
+        4. Tell the user the draft was saved as a comment on the work item (marked DRAFT, not sent) and that the work item now has
+           the label notice-drafted and the Stage "Notice drafted". Do not say the Jira status was moved. Show the draft and remind
+           them to have it reviewed before sending.
+        5. If the status is "missed", add a warning above the draft that the notice date has passed.
+      conversationStarters:
+        - What do we need to decide this month?
+        - Which contracts will auto-renew in the next 90 days and for how much?
+        - Draft a non-renewal notice for the Pixelmint Design contract
+      actions:
+        - list-upcoming-renewals
+        - get-contract
+        - add-contract
+        - record-decision
+        - save-notice-draft
+
+  # ---- Rovo MCP: the same five actions as tools for Rovo Studio agents and external MCP clients ---------------
+  rovo:mcp:
+    - key: renewal-desk-mcp
+      name: Renewal Desk
+      tools:
+        - list-upcoming-renewals
+        - get-contract
+        - add-contract
+        - record-decision
+        - save-notice-draft
+
+  # ---- Actions (shared by rovo:agent and rovo:mcp) ------------------------------------------------------------
+  action:
+    - key: list-upcoming-renewals
+      name: List upcoming renewals
+      function: fn-list-renewals
+      actionVerb: GET
+      description: >
+        Lists contracts whose notice deadline is within N days (already-missed
+        ones first), sorted by the last day to send notice. Returns issue key,
+        URL, owner, dates, status, cost, auto-renewal amount and per-currency
+        totals.
+      inputs:
+        withinDays:
+          title: Within days
+          type: integer
+          required: false
+          description: "Look-ahead window in days from today. Default 90. Use 30 for 'this
+            month' or 'soon'."
+        ownerAccountId:
+          title: Owner account id
+          type: string
+          required: false
+          description: "Only contracts owned by this Atlassian account id. Leave empty for
+            all owners."
+        ownerName:
+          title: Owner name
+          type: string
+          required: false
+          description: "Only contracts whose owner display name contains this text
+            (case-insensitive). Use when the user names a person."
+    - key: get-contract
+      name: Get contract
+      function: fn-get-contract
+      actionVerb: GET
+      description: >
+        Returns one contract's full details with computed notice deadline, days
+        left, status and auto-renewal amount. Look it up by Jira issue key or
+        vendor name.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: false
+          description: "Jira issue key of the contract, for example RENEW-12."
+        vendor:
+          title: Vendor name
+          type: string
+          required: false
+          description: "Vendor (or part of the vendor or product name). Used only when no
+            issue key is given."
+    - key: add-contract
+      name: Add contract
+      function: fn-add-contract
+      actionVerb: CREATE
+      description: >
+        Creates a Jira work item that tracks a vendor contract and stores its
+        terms. The caller becomes the owner. Only call after the user supplied
+        the required terms.
+      inputs:
+        vendor:
+          title: Vendor
+          type: string
+          required: true
+          description: "Vendor company name."
+        product:
+          title: Product or service
+          type: string
+          required: false
+          description: "What the contract covers."
+        annualCost:
+          title: Annual cost
+          type: number
+          required: true
+          description: "Yearly cost as a plain number, for example 24000."
+        currency:
+          title: Currency
+          type: string
+          required: false
+          description: "3-letter ISO currency code. Default USD."
+        termEndDate:
+          title: Term end date
+          type: string
+          required: true
+          description: "Date the current term ends, formatted YYYY-MM-DD."
+        noticePeriodDays:
+          title: Notice period in days
+          type: integer
+          required: true
+          description: "How many days before the term end the notice must be given. Use 0
+            if there is no notice period."
+        autoRenew:
+          title: Auto-renews
+          type: boolean
+          required: true
+          description: "True if the contract renews automatically unless notice is given."
+        renewalTermMonths:
+          title: Renewal term in months
+          type: integer
+          required: false
+          description: "Length of each automatic renewal in months. Default 12."
+        contractUrl:
+          title: Contract URL
+          type: string
+          required: false
+          description: "Optional http(s) link to the contract document."
+        projectKey:
+          title: Jira project key
+          type: string
+          required: false
+          description: "Existing Jira project key to create the work item in. Default is
+            the project used for sample data, else RENEW."
+    - key: record-decision
+      name: Record decision
+      function: fn-record-decision
+      actionVerb: UPDATE
+      description: >
+        Records the team's decision for a contract (renew, cancel or
+        renegotiate): stores it, comments on the Jira work item and adds a label
+        (the status moves only if the workflow happens to have a matching
+        transition).
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: "Jira issue key of the contract, for example RENEW-12."
+        decision:
+          title: Decision
+          type: string
+          required: true
+          description: "One of: renew, cancel, renegotiate."
+        note:
+          title: Note
+          type: string
+          required: false
+          description: "Reason or context for the decision, in the user's own words."
+    - key: save-notice-draft
+      name: Save notice draft
+      function: fn-save-notice-draft
+      actionVerb: CREATE
+      description: >
+        Saves a non-renewal notice draft (text written by the agent) as a
+        comment on the contract's Jira work item, marked as a draft that has not
+        been sent, adds the label notice-drafted and sets the Stage to Notice
+        drafted.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: "Jira issue key of the contract, for example RENEW-12."
+        draftText:
+          title: Draft text
+          type: string
+          required: true
+          description: "The complete notice letter text, with line breaks."
+
+  # ---- Daily reminder ------------------------------------------------------------------------------------------
+  scheduledTrigger:
+    - key: daily-reminders
+      function: fn-daily-reminders
+      interval: day
+
+  # ---- Functions -----------------------------------------------------------------------------------------------
+  function:
+    - key: ui-resolver
+      handler: index.uiHandler
+    - key: fn-list-renewals
+      handler: index.listUpcomingRenewals
+    - key: fn-get-contract
+      handler: index.getContract
+    - key: fn-add-contract
+      handler: index.addContract
+    - key: fn-record-decision
+      handler: index.recordDecision
+    - key: fn-save-notice-draft
+      handler: index.saveNoticeDraft
+    - key: fn-daily-reminders
+      handler: index.dailyReminders
+      timeoutSeconds: 120
+
+resources:
+  - key: main
+    path: src/frontend/index.jsx
+
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - storage:app
+
+app:
+  id: ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000000
+  runtime:
+    name: nodejs24.x
+  rovo:
+    tag: renewals
+    description: Track vendor contract notice deadlines, renewal exposure and
+      non-renewal drafts
+    keywords:
+      - contracts
+      - renewals
+      - vendors
+      - procurement
